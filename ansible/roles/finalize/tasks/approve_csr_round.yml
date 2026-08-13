@@ -3,13 +3,30 @@
 # (registers the node), and only after that does the kubelet request the
 # server one. That's why a wait is needed between rounds — too early and
 # the second round is empty.
+#
+# List via `oc`, not kubernetes.core.k8s_info: the Python client goes through
+# urllib3, which does not send proxy Basic auth from https_proxy URL
+# credentials and fails with 407 behind an authenticated corporate proxy.
+# `oc` (Go) handles that path correctly — same reason approve already
+# used `oc adm certificate approve`.
 
 - name: "Round {{ finalize_csr_round }}/{{ ocplab_csr_approval_rounds }} — list pending CSRs"
-  kubernetes.core.k8s_info:
-    kubeconfig: "{{ ocplab_kubeconfig }}"
-    api_version: certificates.k8s.io/v1
-    kind: CertificateSigningRequest
-  register: finalize_csr_list
+  ansible.builtin.command:
+    cmd: "{{ ocplab_oc_bin }} get csr -o json"
+  environment:
+    KUBECONFIG: "{{ ocplab_kubeconfig }}"
+  register: finalize_csr_list_raw
+  until: finalize_csr_list_raw.rc == 0
+  retries: 5
+  delay: 5
+  changed_when: false
+
+- name: "Round {{ finalize_csr_round }}/{{ ocplab_csr_approval_rounds }} — parse CSR list"
+  ansible.builtin.set_fact:
+    # ['items'], not .items — Jinja attribute lookup hits dict.items (the
+    # method) before the JSON key, which made finalize_csr_items a method
+    # object and broke the approve loop with "requires a list".
+    finalize_csr_items: "{{ (finalize_csr_list_raw.stdout | from_json)['items'] | default([]) }}"
 
 # The equivalent of the README's go-template "{{if not .status}}": an
 # unapproved/undenied CSR has status:{} (no "conditions" key). WATCH OUT:
@@ -30,7 +47,7 @@
     cmd: "{{ ocplab_oc_bin }} adm certificate approve {{ item }}"
   environment:
     KUBECONFIG: "{{ ocplab_kubeconfig }}"
-  loop: "{{ finalize_csr_list.resources | json_query(finalize_pending_csr_query) }}"
+  loop: "{{ finalize_csr_items | json_query(finalize_pending_csr_query) }}"
   vars:
     finalize_pending_csr_query: "[?status.conditions == `null`].metadata.name"
   register: finalize_csr_approve_result
@@ -41,7 +58,7 @@
 - name: "Round {{ finalize_csr_round }}/{{ ocplab_csr_approval_rounds }} — summary"
   ansible.builtin.debug:
     msg: >-
-      {{ (finalize_csr_list.resources | json_query(finalize_pending_csr_query)) | length }}
+      {{ (finalize_csr_items | json_query(finalize_pending_csr_query)) | length }}
       CSRs approved in this round.
   vars:
     finalize_pending_csr_query: "[?status.conditions == `null`].metadata.name"

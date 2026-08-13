@@ -119,7 +119,7 @@ confirmation), `--tags`.
 │   ├── ansible.cfg
 │   ├── callback_plugins/
 │   │   └── ocplab_output.py  # stdout callback: readable output + writes logs/
-│   ├── requirements.yml    # collections (amazon.aws, community.general, kubernetes.core)
+│   ├── requirements.yml    # collections (amazon.aws, community.general)
 │   ├── inventory/
 │   │   ├── localhost.yml
 │   │   └── group_vars/all/
@@ -219,6 +219,14 @@ Already fixed in the code — if something breaks, check here first:
      timeout. If `destroy` still fails on the orphaned `k8s-elb-*`
      security group after that, re-running `ocplab destroy` is safe — the
      role is idempotent and by then the ENIs are almost certainly free.
+   - **Scaling the ingress-operator to zero also makes a plain `oc delete
+     ingresscontroller` hang forever.** The delete waits on
+     `ingresscontroller.operator.openshift.io/finalizer-ingresscontroller`,
+     and the only thing that clears it is the operator you just stopped.
+     Found 2026-08-11: destroy sat on that task until Ctrl-C; the object
+     stayed Terminating. `delete_ingresscontroller.yml` therefore deletes
+     with `--wait=false` and strips the finalizer if the object is still
+     present (plus an outer `timeout` so a hung API cannot block destroy).
    - **Scaling the ingress-operator to zero also stops the ELB from deleting
      itself, so the poll that waits for it can only ever time out.** Measured
      on 2026-08-04: the poll ran all thirty attempts — **364s, half of a
@@ -256,6 +264,11 @@ Extra: the `ControlPlaneMachineSet` always stays `Degraded` in UPI (no
   an explicit `+ "\n"`, or concatenating two PEM blocks (e.g. cert + key
   in a combined Secret) glues `-----END CERTIFICATE----------BEGIN...`
   into one unparseable line.
+- **`(… | from_json).items` is Python's `dict.items` method, not the
+  Kubernetes list key.** Found live in finalize CSR approval: Jinja
+  attribute lookup prefers the method, so `set_fact` stored a method
+  object and the approve `loop` failed with "requires a list". Use
+  `['items']` instead (see `finalize`/`power`/`verify`/`repair`).
 - **jmespath silently breaks when negation meets a trailing projection.**
   `[?!status.conditions].metadata.name` (meant to find CSRs with no
   `status.conditions`, i.e. unapproved) always returns `[]`, even though
@@ -293,11 +306,14 @@ Extra: the `ControlPlaneMachineSet` always stays `Degraded` in UPI (no
   flag. It also auto-paginates through an entire result set by default;
   use `--no-paginate --max-results N` when only the first match matters.
 - **External CLI calls need their own bounded timeout.** Neither
-  `kubernetes.core.k8s_info` nor the `aws` CLI reliably fail fast when
-  the network hangs (an unreachable API server, a stalled Pricing API
-  call) — wrap with `ansible.builtin.wait_for` (TCP-level) or a plain
-  `timeout N` shell prefix rather than relying on the client's own
-  default, which can be far longer than reasonable or effectively unbounded.
+  `oc` nor the `aws` CLI reliably fail fast when the network hangs
+  (an unreachable API server, a stalled Pricing API call) — wrap with
+  a plain `timeout N` shell prefix rather than relying on the client's
+  own default. Do **not** use `ansible.builtin.wait_for` for the
+  cluster API: it dials TCP directly and bypasses `https_proxy`, so
+  behind an authenticated corporate proxy it times out even when
+  `oc get nodes` works (`verify`/`repair` probe with
+  `timeout N oc get --raw=/readyz` instead).
 - **`kube-apiserver` rolls a real revision across all masters** in
   response to certain `APIServer`/config changes, and the API can be
   transiently flaky (connection refused) for a few seconds right after

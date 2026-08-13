@@ -2,23 +2,28 @@
 # One polling round: is the cluster whole yet? If not, approve whatever CSRs
 # are pending and wait a little. Rounds after the cluster is complete do
 # nothing, so this exits early rather than always burning its full budget.
+#
+# Via `oc`, not kubernetes.core — same proxy/urllib3 reason as finalize.
 
 # Ansible can't break out of a loop, so the remaining rounds still iterate once
 # the cluster is whole — but skipped tasks cost nothing and the callback hides
 # them, so they don't fill the screen with rounds that had nothing to do.
 - name: "Round {{ repair_csr_round }}/{{ repair_csr_rounds }} — count the Ready nodes"
-  kubernetes.core.k8s_info:
-    kubeconfig: "{{ ocplab_kubeconfig }}"
-    kind: Node
-  register: repair_round_nodes
+  ansible.builtin.command:
+    cmd: "{{ ocplab_oc_bin }} get nodes -o json"
+  environment:
+    KUBECONFIG: "{{ ocplab_kubeconfig }}"
+  register: repair_round_nodes_raw
   when: not (repair_complete | default(false))
+  changed_when: false
 
 - name: "Round {{ repair_csr_round }}/{{ repair_csr_rounds }} — is the cluster whole?"
+  vars:
+    repair_ready_node_query: "[?status.conditions[?type=='Ready' && status=='True']].metadata.name"
   ansible.builtin.set_fact:
     repair_nodes_ready: >-
-      {{ repair_round_nodes.resources
-         | map(attribute='status.conditions') | map('selectattr', 'type', 'equalto', 'Ready')
-         | map('selectattr', 'status', 'equalto', 'True') | map('list') | select() | list | length }}
+      {{ ((repair_round_nodes_raw.stdout | from_json)['items'] | default([])
+          | json_query(repair_ready_node_query)) | length }}
   when: not (repair_complete | default(false))
 
 - name: "Round {{ repair_csr_round }}/{{ repair_csr_rounds }} — stop polling once every node is Ready"
@@ -34,18 +39,21 @@
     # jmespath's [?!status.conditions] silently returns [] when a projection
     # follows a negated filter — see CLAUDE.md. Compare against null instead.
     - name: "Round {{ repair_csr_round }}/{{ repair_csr_rounds }} — list pending CSRs"
-      kubernetes.core.k8s_info:
-        kubeconfig: "{{ ocplab_kubeconfig }}"
-        api_version: certificates.k8s.io/v1
-        kind: CertificateSigningRequest
-      register: repair_csr_list
+      ansible.builtin.command:
+        cmd: "{{ ocplab_oc_bin }} get csr -o json"
+      environment:
+        KUBECONFIG: "{{ ocplab_kubeconfig }}"
+      register: repair_csr_list_raw
+      changed_when: false
 
     - name: "Round {{ repair_csr_round }}/{{ repair_csr_rounds }} — approve the pending ones"
       ansible.builtin.command:
         cmd: "{{ ocplab_oc_bin }} adm certificate approve {{ item }}"
       environment:
         KUBECONFIG: "{{ ocplab_kubeconfig }}"
-      loop: "{{ repair_csr_list.resources | json_query('[?status.conditions == `null`].metadata.name') }}"
+      loop: >-
+        {{ ((repair_csr_list_raw.stdout | from_json)['items'] | default([]))
+           | json_query('[?status.conditions == `null`].metadata.name') }}
       register: repair_csr_approved
       changed_when: repair_csr_approved is changed
 

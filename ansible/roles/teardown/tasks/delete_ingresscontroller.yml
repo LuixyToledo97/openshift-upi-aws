@@ -14,21 +14,31 @@
 # The CVO goes first because it would otherwise scale the ingress-operator
 # straight back up.
 #
+# After the operators are at zero, a plain `oc delete` hangs forever: it waits
+# for the IngressController finalizer, and the only thing that clears that
+# finalizer is the ingress-operator we just stopped. Found live on 2026-08-11 —
+# destroy sat on "Delete the default ingresscontroller" until Ctrl-C; the
+# object sat Terminating with
+# `ingresscontroller.operator.openshift.io/finalizer-ingresscontroller`.
+# Delete with `--wait=false`, then strip the finalizer so the object actually
+# goes away. The ELB cleanup below still handles whatever AWS still has.
+#
 # Everything here is best-effort: 'ocplab destroy' has to work against a
 # cluster that is already gone, half-installed, or was never reachable — in
 # which case there is no operator to stop and nothing to delete, and the ELB
 # cleanup below handles whatever AWS still has.
+#
+# Via `oc`, not kubernetes.core — same proxy/urllib3 reason as finalize.
+# Outer `timeout` keeps a hung API from blocking destroy the way an
+# unbounded `oc delete` did.
 
 - name: Stop the operators that would recreate the ingress ELB
-  kubernetes.core.k8s_scale:
-    kubeconfig: "{{ ocplab_kubeconfig }}"
-    api_version: apps/v1
-    kind: Deployment
-    name: "{{ item.name }}"
-    namespace: "{{ item.namespace }}"
-    replicas: 0
-    wait: true
-    wait_timeout: 60
+  ansible.builtin.command:
+    cmd: >-
+      timeout 90 {{ ocplab_oc_bin }} scale deployment/{{ item.name }}
+      -n {{ item.namespace }} --replicas=0 --timeout=60s
+  environment:
+    KUBECONFIG: "{{ ocplab_kubeconfig }}"
   loop:
     - { name: cluster-version-operator, namespace: openshift-cluster-version }
     - { name: ingress-operator, namespace: openshift-ingress-operator }
@@ -36,30 +46,56 @@
     label: "{{ item.name }}"
   register: teardown_operators_scaled
   ignore_errors: true
+  changed_when: "'scaled' in (teardown_operators_scaled.stdout | default(''))"
 
 - name: Show whether the operators were stopped
   ansible.builtin.debug:
     msg: >-
       {{ 'cluster-version-operator and ingress-operator scaled to 0 — the ingress ELB
           will stay deleted'
-         if not (teardown_operators_scaled.failed | default(true))
+         if (teardown_operators_scaled.results | map(attribute='rc') | max) == 0
          else 'could not scale the operators down (cluster not responding?) — continuing;
                any ELB left behind is deleted directly below' }}
 
+# --wait=false: do not block on the finalizer the stopped operator will never clear.
 - name: Delete the default ingresscontroller (if the cluster responds)
-  kubernetes.core.k8s:
-    state: absent
-    kubeconfig: "{{ ocplab_kubeconfig }}"
-    api_version: operator.openshift.io/v1
-    kind: IngressController
-    name: default
-    namespace: openshift-ingress-operator
+  ansible.builtin.command:
+    cmd: >-
+      timeout 30 {{ ocplab_oc_bin }} delete ingresscontroller/default
+      -n openshift-ingress-operator --ignore-not-found --wait=false
+  environment:
+    KUBECONFIG: "{{ ocplab_kubeconfig }}"
   register: teardown_ingresscontroller
   ignore_errors: true
+  changed_when: "'deleted' in (teardown_ingresscontroller.stdout | default(''))"
+
+# Operator is at zero, so the finalizer never clears on its own. Strip it so
+# the object leaves Terminating; ignore_errors covers "already gone" and a
+# dead API. argv keeps the JSON patch out of shell quoting.
+- name: Strip the IngressController finalizer if it is still Terminating
+  ansible.builtin.command:
+    argv:
+      - timeout
+      - "30"
+      - "{{ ocplab_oc_bin }}"
+      - patch
+      - ingresscontroller/default
+      - -n
+      - openshift-ingress-operator
+      - --type=json
+      - -p
+      - '[{"op":"remove","path":"/metadata/finalizers"}]'
+  environment:
+    KUBECONFIG: "{{ ocplab_kubeconfig }}"
+  register: teardown_ingresscontroller_finalizer
+  ignore_errors: true
+  changed_when: >-
+    'patched' in (teardown_ingresscontroller_finalizer.stdout | default(''))
 
 - name: Show the result
   ansible.builtin.debug:
     msg: >-
       {{ 'ingresscontroller deleted (or it did not exist)'
-         if not (teardown_ingresscontroller.failed | default(true))
+         if (teardown_ingresscontroller.rc | default(1)) == 0
+            or (teardown_ingresscontroller_finalizer.rc | default(1)) == 0
          else 'the cluster is not responding — the ELB will be cleaned up by hand if needed' }}

@@ -9,22 +9,28 @@
   register: cost_input_tmpfile
   changed_when: false
 
+# Build the dict inside one Jinja expression so lengths stay ints. A YAML
+# `nat_count: "{{ … | length }}"` always stringifies ("1"), and
+# compute_cost.py then dies with TypeError on `"1" * 0.048`.
+# lifecycle is absent on on-demand instances and "spot" on Spot ones —
+# AWS's InstanceLifecycle, snake_cased by the module, so json_query yields
+# null rather than a missing key.
 - name: Write the computation input
-  vars:
-    cost_input_data:
-      # lifecycle is absent on on-demand instances and "spot" on Spot ones —
-      # that is the AWS API's own shape (InstanceLifecycle), snake_cased by the
-      # module, so json_query yields null rather than a missing key.
-      instances: "{{ cost_instances | json_query('[].{instance_type: instance_type, state: state.name, lifecycle: instance_lifecycle}') }}"
-      spot_prices: "{{ cost_spot_prices | default({}) }}"
-      volumes: "{{ cost_volumes | json_query('[].{size: size, type: type}') }}"
-      nat_count: "{{ cost_nat_gateways.result | default([]) | length }}"
-      lb_count: "{{ cost_lbs | length }}"
-      classic_lb_count: "{{ cost_classic_lbs | default([]) | length }}"
-      eip_count: "{{ cost_eips.addresses | default([]) | length }}"
-      prices: "{{ cost_final_prices }}"
   ansible.builtin.copy:
-    content: "{{ cost_input_data | to_nice_json }}"
+    content: >-
+      {{
+        {
+          'instances': cost_instances | json_query(
+            '[].{instance_type: instance_type, state: state.name, lifecycle: instance_lifecycle}'),
+          'spot_prices': cost_spot_prices | default({}),
+          'volumes': cost_volumes | json_query('[].{size: size, type: type}'),
+          'nat_count': cost_nat_gateways.result | default([]) | length,
+          'lb_count': cost_lbs | length,
+          'classic_lb_count': cost_classic_lbs | default([]) | length,
+          'eip_count': cost_eips.addresses | default([]) | length,
+          'prices': cost_final_prices
+        } | to_nice_json
+      }}
     dest: "{{ cost_input_tmpfile.path }}"
     mode: "0600"
   changed_when: false

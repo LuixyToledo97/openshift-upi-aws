@@ -13,12 +13,20 @@
 # EC2 instance has that private DNS name. The second check is what makes this
 # safe — a node that is merely unhealthy still has its instance, and deleting
 # its Node object would be destructive rather than tidy.
+#
+# Via `oc`, not kubernetes.core — same proxy/urllib3 reason as finalize.
 
 - name: List the cluster's nodes
-  kubernetes.core.k8s_info:
-    kubeconfig: "{{ ocplab_kubeconfig }}"
-    kind: Node
-  register: repair_nodes
+  ansible.builtin.command:
+    cmd: "{{ ocplab_oc_bin }} get nodes -o json"
+  environment:
+    KUBECONFIG: "{{ ocplab_kubeconfig }}"
+  register: repair_nodes_raw
+  changed_when: false
+
+- name: Parse the node list
+  ansible.builtin.set_fact:
+    repair_nodes_items: "{{ (repair_nodes_raw.stdout | from_json)['items'] | default([]) }}"
 
 - name: List the instances that actually exist
   amazon.aws.ec2_instance_info:
@@ -31,7 +39,7 @@
 - name: Work out which Node objects have no instance behind them
   ansible.builtin.set_fact:
     repair_stale_nodes: >-
-      {{ repair_nodes.resources
+      {{ repair_nodes_items
          | rejectattr('metadata.name', 'in',
                       repair_live_instances.instances | map(attribute='private_dns_name') | list)
          | map(attribute='metadata.name') | list }}
@@ -46,10 +54,10 @@
              + (repair_stale_nodes | map('regex_replace', '^', '  - ') | list) }}
 
     - name: Delete them
-      kubernetes.core.k8s:
-        state: absent
-        kubeconfig: "{{ ocplab_kubeconfig }}"
-        api_version: v1
-        kind: Node
-        name: "{{ item }}"
+      ansible.builtin.command:
+        cmd: "{{ ocplab_oc_bin }} delete node {{ item }} --ignore-not-found"
+      environment:
+        KUBECONFIG: "{{ ocplab_kubeconfig }}"
       loop: "{{ repair_stale_nodes }}"
+      register: repair_node_delete
+      changed_when: "'deleted' in (repair_node_delete.stdout | default(''))"

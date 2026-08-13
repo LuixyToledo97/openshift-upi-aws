@@ -1,10 +1,15 @@
 ---
 - name: Get all ClusterOperators
-  kubernetes.core.k8s_info:
-    kubeconfig: "{{ ocplab_kubeconfig }}"
-    api_version: config.openshift.io/v1
-    kind: ClusterOperator
-  register: verify_cos
+  ansible.builtin.command:
+    cmd: "{{ ocplab_oc_bin }} get clusteroperators -o json"
+  environment:
+    KUBECONFIG: "{{ ocplab_kubeconfig }}"
+  register: verify_cos_raw
+  changed_when: false
+
+- name: Parse ClusterOperators list
+  ansible.builtin.set_fact:
+    verify_cos_items: "{{ (verify_cos_raw.stdout | from_json)['items'] | default([]) }}"
 
 # items2dict turns [{type: Available, status: 'True'}, ...] into
 # {Available: 'True', ...} — chosen over json_query/jmespath for this one
@@ -22,7 +27,7 @@
         + ' Progressing=' + (verify_co_conditions.Progressing | default('?'))
         + ' Degraded=' + (verify_co_conditions.Degraded | default('?'))
       ] }}
-  loop: "{{ verify_cos.resources }}"
+  loop: "{{ verify_cos_items }}"
   loop_control:
     label: "{{ item.metadata.name }}"
   when: >-
@@ -34,4 +39,4 @@
   vars:
     verify_co_unhealthy_count: "{{ verify_problems | select('search', '^ClusterOperator ') | list | length }}"
   ansible.builtin.debug:
-    msg: "{{ verify_cos.resources | length }} ClusterOperators checked, {{ verify_co_unhealthy_count }} unhealthy"
+    msg: "{{ verify_cos_items | length }} ClusterOperators checked, {{ verify_co_unhealthy_count }} unhealthy"

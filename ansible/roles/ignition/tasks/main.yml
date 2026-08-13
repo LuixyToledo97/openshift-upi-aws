@@ -19,7 +19,7 @@
 - name: Don't touch anything if install-dir is still valid
   ansible.builtin.debug:
     msg: >-
-      install-dir is {{ ignition_age_hours | round(1) }}h old (limit:
+      install-dir is {{ ignition_age_hours | float | round(1) }}h old (limit:
       {{ ocplab_ignition_max_age_hours }}h) — not regenerating. Use
       'ocplab ignition --force' to force it anyway.
   when:

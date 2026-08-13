@@ -37,24 +37,25 @@
 # guidance: restart on or before this date to avoid extra manual CSR
 # approval on top of the normal post-restart ones.
 - name: Check the kube-apiserver-to-kubelet-signer cert expiry
-  kubernetes.core.k8s_info:
-    kubeconfig: "{{ ocplab_kubeconfig }}"
-    api_version: v1
-    kind: Secret
-    name: kube-apiserver-to-kubelet-signer
-    namespace: openshift-kube-apiserver-operator
-  register: power_signer_secret
+  ansible.builtin.command:
+    cmd: >-
+      {{ ocplab_oc_bin }} get secret kube-apiserver-to-kubelet-signer
+      -n openshift-kube-apiserver-operator -o json
+  environment:
+    KUBECONFIG: "{{ ocplab_kubeconfig }}"
+  register: power_signer_secret_raw
   ignore_errors: true
+  changed_when: false
 
 - name: Show the cert-expiry warning
   ansible.builtin.debug:
     msg: >-
       Restart this cluster on or before
-      {{ power_signer_secret.resources[0].metadata.annotations['auth.openshift.io/certificate-not-after'] }}
+      {{ (power_signer_secret_raw.stdout | from_json).metadata.annotations['auth.openshift.io/certificate-not-after'] }}
       to avoid extra manual CSR approvals on top of the normal post-restart ones.
   when:
-    - not (power_signer_secret.failed | default(true))
-    - power_signer_secret.resources | default([]) | length > 0
+    - not (power_signer_secret_raw.failed | default(true))
+    - (power_signer_secret_raw.stdout | default('')) | length > 0
 
 - name: Cordon every node
   ansible.builtin.command:

@@ -11,8 +11,10 @@
 # CSR lookup — a command documented as previewing without changing anything
 # could never finish successfully.
 #
-# kubernetes.core modules are the reason this needs saying explicitly:
-# unlike command/shell, they are not skipped automatically under --check.
+# The whole role is gated on not ansible_check_mode rather than relying
+# on per-module check_mode behaviour: every step here talks to a live
+# API (via `oc` / openshift-install), and under --dry-run nothing earlier
+# in the play created a cluster for them to reach.
 
 - name: "Nothing to preview here (--dry-run)"
   ansible.builtin.debug:
@@ -34,14 +36,16 @@
 # blocking the wait-for below. The operator recreates it as Inactive and
 # it turns True on its own, no need to wait for it here (the wait-for
 # install-complete below already covers it).
+# `oc delete`, not kubernetes.core.k8s — same proxy/urllib3 reason as CSR list.
 - name: Disable the ControlPlaneMachineSet
-  kubernetes.core.k8s:
-    state: absent
-    kubeconfig: "{{ ocplab_kubeconfig }}"
-    api_version: machine.openshift.io/v1
-    kind: ControlPlaneMachineSet
-    name: cluster
-    namespace: openshift-machine-api
+  ansible.builtin.command:
+    cmd: >-
+      {{ ocplab_oc_bin }} delete controlplanemachineset/cluster
+      -n openshift-machine-api --ignore-not-found
+  environment:
+    KUBECONFIG: "{{ ocplab_kubeconfig }}"
+  register: finalize_cpms_delete
+  changed_when: "'deleted' in (finalize_cpms_delete.stdout | default(''))"
   when: not ansible_check_mode
 
 - name: "Tip: how to watch live installer output while this waits"

@@ -36,21 +36,24 @@
   delay: "{{ power_start_poll_interval }}"
   when: power_master_instances.instances | length > 0
 
+# `oc get`, not kubernetes.core.k8s_info — same proxy/urllib3 reason as CSR list.
 - name: Real poll until master nodes report Ready
   vars:
     power_ready_node_query: "[?status.conditions[?type=='Ready' && status=='True']].metadata.name"
-  kubernetes.core.k8s_info:
-    kubeconfig: "{{ ocplab_kubeconfig }}"
-    api_version: v1
-    kind: Node
+  ansible.builtin.command:
+    cmd: "{{ ocplab_oc_bin }} get nodes -o json"
+  environment:
+    KUBECONFIG: "{{ ocplab_kubeconfig }}"
   register: power_master_ready_poll
   until: >-
-    (power_master_node_names
-     | difference(power_master_ready_poll.resources | default([]) | json_query(power_ready_node_query))
-     | length) == 0
+    power_master_ready_poll.rc == 0
+    and (power_master_node_names
+         | difference((power_master_ready_poll.stdout | from_json)['items'] | default([]) | json_query(power_ready_node_query))
+         | length) == 0
   retries: "{{ (power_ready_timeout / power_ready_poll_interval) | int }}"
   delay: "{{ power_ready_poll_interval }}"
   ignore_errors: true
+  changed_when: false
   when: power_master_instances.instances | length > 0
 
 - name: "Approve pending CSRs after masters came back ({{ ocplab_csr_approval_rounds }} rounds)"
@@ -80,18 +83,20 @@
 - name: Real poll until worker nodes report Ready
   vars:
     power_ready_node_query: "[?status.conditions[?type=='Ready' && status=='True']].metadata.name"
-  kubernetes.core.k8s_info:
-    kubeconfig: "{{ ocplab_kubeconfig }}"
-    api_version: v1
-    kind: Node
+  ansible.builtin.command:
+    cmd: "{{ ocplab_oc_bin }} get nodes -o json"
+  environment:
+    KUBECONFIG: "{{ ocplab_kubeconfig }}"
   register: power_worker_ready_poll
   until: >-
-    (power_worker_node_names
-     | difference(power_worker_ready_poll.resources | default([]) | json_query(power_ready_node_query))
-     | length) == 0
+    power_worker_ready_poll.rc == 0
+    and (power_worker_node_names
+         | difference((power_worker_ready_poll.stdout | from_json)['items'] | default([]) | json_query(power_ready_node_query))
+         | length) == 0
   retries: "{{ (power_ready_timeout / power_ready_poll_interval) | int }}"
   delay: "{{ power_ready_poll_interval }}"
   ignore_errors: true
+  changed_when: false
   when: power_worker_instances.instances | length > 0
 
 - name: "Approve pending CSRs after workers came back ({{ ocplab_csr_approval_rounds }} rounds)"

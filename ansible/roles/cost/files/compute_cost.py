@@ -52,16 +52,25 @@ ec2_spot_hourly = sum(instance_price(i) for i in spot_running)
 ec2_hourly = ec2_ondemand_hourly + ec2_spot_hourly
 # EBS bills whether the instance is on or off — every volume found counts,
 # not just ones attached to a running instance.
-ebs_hourly = sum(v["size"] * price_for("ebs:" + v["type"]) / 730.0 for v in data["volumes"])
-nat_hourly = data["nat_count"] * price_for("nat_gateway_hour")
-nlb_hourly = data["lb_count"] * price_for("nlb_hour")
+#
+# Counts arrive as strings: Ansible's "{{ x | length }}" always templates to
+# a str, and to_nice_json then writes "1" not 1. Multiplying that by a float
+# raises TypeError (sequence * float). int() once here covers every caller.
+nat_count = int(data["nat_count"])
+lb_count = int(data["lb_count"])
+classic_lb_count = int(data["classic_lb_count"])
+eip_count = int(data["eip_count"])
+
+ebs_hourly = sum(int(v["size"]) * price_for("ebs:" + v["type"]) / 730.0 for v in data["volumes"])
+nat_hourly = nat_count * price_for("nat_gateway_hour")
+nlb_hourly = lb_count * price_for("nlb_hour")
 # Kept separate from the NLBs rather than lumped into one "load balancers"
 # figure: they're a different resource at a different rate, created by a
 # different thing (the ingress-operator, not Terraform), and merging them is
 # how the Classic one went unnoticed in the first place.
-clb_hourly = data["classic_lb_count"] * price_for("clb_hour")
+clb_hourly = classic_lb_count * price_for("clb_hour")
 lb_hourly = nlb_hourly + clb_hourly
-eip_hourly = data["eip_count"] * price_for("public_ipv4_hour")
+eip_hourly = eip_count * price_for("public_ipv4_hour")
 total_hourly = ec2_hourly + ebs_hourly + nat_hourly + lb_hourly + eip_hourly
 
 print(json.dumps({
@@ -77,11 +86,11 @@ print(json.dumps({
         i["instance_type"] for i in spot_running if i["instance_type"] not in spot_prices
     }),
     "volume_count": len(data["volumes"]),
-    "volume_total_gb": sum(v["size"] for v in data["volumes"]),
-    "nat_count": data["nat_count"],
-    "lb_count": data["lb_count"],
-    "classic_lb_count": data["classic_lb_count"],
-    "eip_count": data["eip_count"],
+    "volume_total_gb": sum(int(v["size"]) for v in data["volumes"]),
+    "nat_count": nat_count,
+    "lb_count": lb_count,
+    "classic_lb_count": classic_lb_count,
+    "eip_count": eip_count,
     "ec2_hourly": round(ec2_hourly, 4),
     "ebs_hourly": round(ebs_hourly, 4),
     "nat_hourly": round(nat_hourly, 4),
