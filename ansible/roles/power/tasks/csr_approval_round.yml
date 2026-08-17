@@ -12,12 +12,24 @@
 # tempting "[?!status.conditions]", to detect an unapproved CSR — the
 # negation form silently breaks when combined with a trailing projection,
 # found (and documented) elsewhere in this repo.
+#
+# List via `oc`, not kubernetes.core.k8s_info — urllib3 does not send proxy
+# Basic auth from https_proxy URL credentials (407 behind an authenticated
+# corporate proxy). `oc` handles that path correctly.
 - name: "CSR round {{ power_csr_round }}/{{ ocplab_csr_approval_rounds }} — list pending CSRs"
-  kubernetes.core.k8s_info:
-    kubeconfig: "{{ ocplab_kubeconfig }}"
-    api_version: certificates.k8s.io/v1
-    kind: CertificateSigningRequest
-  register: power_csr_list
+  ansible.builtin.command:
+    cmd: "{{ ocplab_oc_bin }} get csr -o json"
+  environment:
+    KUBECONFIG: "{{ ocplab_kubeconfig }}"
+  register: power_csr_list_raw
+  until: power_csr_list_raw.rc == 0
+  retries: 5
+  delay: 5
+  changed_when: false
+
+- name: "CSR round {{ power_csr_round }}/{{ ocplab_csr_approval_rounds }} — parse CSR list"
+  ansible.builtin.set_fact:
+    power_csr_items: "{{ (power_csr_list_raw.stdout | from_json)['items'] | default([]) }}"
 
 # retries/until: right after 'power on' brings the masters back, the API
 # server behind the NLB can refuse connections transiently for a few
@@ -32,7 +44,7 @@
     cmd: "{{ ocplab_oc_bin }} adm certificate approve {{ item }}"
   environment:
     KUBECONFIG: "{{ ocplab_kubeconfig }}"
-  loop: "{{ power_csr_list.resources | json_query(power_pending_csr_query) }}"
+  loop: "{{ power_csr_items | json_query(power_pending_csr_query) }}"
   vars:
     power_pending_csr_query: "[?status.conditions == `null`].metadata.name"
   register: power_csr_approve_result
@@ -43,7 +55,7 @@
 - name: "CSR round {{ power_csr_round }}/{{ ocplab_csr_approval_rounds }} — summary"
   ansible.builtin.debug:
     msg: >-
-      {{ (power_csr_list.resources | json_query(power_pending_csr_query)) | length }}
+      {{ (power_csr_items | json_query(power_pending_csr_query)) | length }}
       CSRs approved in this round.
   vars:
     power_pending_csr_query: "[?status.conditions == `null`].metadata.name"

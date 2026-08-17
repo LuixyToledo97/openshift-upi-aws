@@ -1,17 +1,19 @@
 ---
 - name: Get all Nodes
-  kubernetes.core.k8s_info:
-    kubeconfig: "{{ ocplab_kubeconfig }}"
-    api_version: v1
-    kind: Node
-  register: verify_nodes
+  ansible.builtin.command:
+    cmd: "{{ ocplab_oc_bin }} get nodes -o json"
+  environment:
+    KUBECONFIG: "{{ ocplab_kubeconfig }}"
+  register: verify_nodes_raw
+  changed_when: false
 
 - name: Work out how many are Ready
   vars:
     verify_ready_node_query: "[?status.conditions[?type=='Ready' && status=='True']].metadata.name"
+    verify_nodes_items: "{{ (verify_nodes_raw.stdout | from_json)['items'] | default([]) }}"
   ansible.builtin.set_fact:
-    verify_nodes_total: "{{ verify_nodes.resources | length }}"
-    verify_nodes_ready: "{{ verify_nodes.resources | json_query(verify_ready_node_query) | length }}"
+    verify_nodes_total: "{{ verify_nodes_items | length }}"
+    verify_nodes_ready: "{{ verify_nodes_items | json_query(verify_ready_node_query) | length }}"
     verify_nodes_expected: "{{ ocplab_control_plane_replicas + ocplab_compute_replicas }}"
 
 - name: Record a problem if the node count/readiness doesn't match what's expected

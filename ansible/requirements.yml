@@ -9,8 +9,9 @@ collections:
     version: ">=8.0.0"
   - name: amazon.aws          # preflight, safety_net (budgets, lambda, scheduler)
     version: ">=7.0.0"
-  - name: kubernetes.core     # CSR approval, ingresscontroller, CPMS, custom certs
-    version: ">=3.0.0"
 
+# Cluster API calls go through `oc` (Go), not kubernetes.core — the Python
+# client/urllib3 path fails with 407 behind authenticated HTTP proxies.
+#
 # The community.general.dig lookup (preflight role, DNS delegation check)
 # also needs the "dnspython" Python package — see requirements.txt.

@@ -4,6 +4,63 @@ All notable changes to this project are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- `ocplab destroy` hung forever on `oc delete ingresscontroller/default`
+  after scaling the ingress-operator to zero: `oc delete` waits for the
+  IngressController finalizer, and the only clearer of that finalizer is
+  the operator that was just stopped (seen 2026-08-11 — object sat
+  Terminating until Ctrl-C). Teardown now deletes with `--wait=false`,
+  strips the finalizer if the object is still present, and wraps the `oc`
+  calls in `timeout`. Also fixed the "could not scale the operators down"
+  message, which fired on success because a looped `register` often has
+  no top-level `.failed` and `| default(true)` treated that as failure.
+
+- `ocplab bootstrap` failed when writing the new IAM access key into
+  `~/.aws/credentials`: it read `bootstrap_new_key.access_key.secret_access_key`,
+  but `iam_access_key` returns the secret at the top level
+  (`bootstrap_new_key.secret_access_key`) and pops it out of the `access_key`
+  dict. The write task then failed with no useful message because `no_log`
+  censors the result — leaving an orphaned access key in IAM and no working
+  local profile.
+
+- `ocplab deploy` / `ignition` crashed on the "install-dir is still valid"
+  message when `install-dir` already existed: `set_fact` stores
+  `ignition_age_hours` as a string, and `| round(1)` then failed with
+  `AnsibleUnsafeText doesn't define __round__`. Cast with `| float` before
+  rounding.
+
+- Parsing `oc get … -o json` with `(… | from_json).items` returned Python's
+  `dict.items` method instead of the Kubernetes list's `items` array, so
+  finalize CSR approval failed with `Invalid data passed to 'loop'`. Use
+  `['items']` (same fix in power/verify/repair).
+
+- `ocplab verify` (and `repair`) failed their reachability gate behind an
+  authenticated HTTP proxy even when the cluster was healthy (`oc get nodes`
+  worked): the gate used a plain TCP `wait_for` to `:6443`, which bypasses
+  `https_proxy`. Both now probe with a bounded `oc get --raw=/readyz`
+  instead.
+
+- `ocplab cost` crashed with `TypeError: can't multiply sequence by non-int
+  of type 'float'` on `nat_count * price`: a YAML
+  `nat_count: "{{ … | length }}"` always stringifies, so the JSON had `"1"`
+  instead of `1`. The input dict is now built in one Jinja expression so
+  lengths stay ints, and `compute_cost.py` also coerces counts with `int()`.
+
+### Changed
+
+- All cluster API access now goes through `oc` (and `openshift-install`), not
+  the `kubernetes.core` Ansible collection / Python kubernetes client. Roles
+  affected: `finalize`, `power`, `verify`, `repair`, `teardown`. The
+  `kubernetes.core` collection and the `kubernetes` pip package are dropped
+  from `ansible/requirements.yml` and `requirements.txt`. Behind an
+  authenticated HTTP proxy, urllib3 was failing with `407 Proxy Authentication
+  Required` while `oc` succeeded — leaving deploy stuck after
+  bootstrap-complete with worker CSRs unapproved, and the same failure mode
+  hit verify/power/repair/teardown.
+
 ## [1.1.0] - 2026-08-04
 
 ### Added

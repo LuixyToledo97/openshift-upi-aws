@@ -17,23 +17,22 @@
       No kubeconfig at {{ ocplab_kubeconfig }} — nothing deployed yet.
       Run 'ocplab deploy' first.
 
-# A fast, BOUNDED reachability probe before ever touching the Kubernetes
-# client. Found the hard way: kubernetes.core.k8s_info has no connection-
-# timeout parameter of its own (checked: only 'wait_timeout', which times
-# out waiting for a resource STATE, not the initial connection) — when the
-# API is genuinely unreachable (e.g. the cluster is powered off via
-# 'ocplab power off', so the NLB has zero healthy targets), the
-# Kubernetes Python client's own default can hang far longer than
-# reasonable instead of failing quickly. wait_for is a plain TCP check
-# with an explicit timeout, so this fails fast and clearly instead.
-- name: Check whether the API server port is even reachable (fast, bounded)
-  ansible.builtin.wait_for:
-    host: "api.{{ ocplab_cluster_name }}.{{ ocplab_base_domain }}"
-    port: 6443
-    timeout: "{{ verify_api_reachability_timeout }}"
-    state: started
+# Bounded API probe via `oc`, not a plain TCP wait_for. Found live behind
+# an authenticated corporate HTTP proxy: wait_for dials :6443 directly and
+# times out even when the cluster is healthy, while `oc` (which honours
+# https_proxy) succeeds — `oc get nodes` worked in the same shell that
+# just saw verify fail. `timeout` keeps the powered-off / destroyed case
+# from hanging on oc's own dial.
+- name: Check whether the API is reachable (fast, bounded, via oc)
+  ansible.builtin.command:
+    cmd: >-
+      timeout {{ verify_api_reachability_timeout }}
+      {{ ocplab_oc_bin }} get --raw=/readyz
+  environment:
+    KUBECONFIG: "{{ ocplab_kubeconfig }}"
   register: verify_api_reachable
   ignore_errors: true
+  changed_when: false
 
 - name: Fail fast and skip everything else if the API isn't reachable
   ansible.builtin.assert:
@@ -43,6 +42,7 @@
       not reachable within {{ verify_api_reachability_timeout }}s — the cluster
       is likely powered off or destroyed. Check 'ocplab power status' or
       'ocplab status'; run 'ocplab power on' if it's just powered off.
+      ({{ verify_api_reachable.stderr | default(verify_api_reachable.msg | default('')) | trim }})
 
 - name: Initialize the problem list
   ansible.builtin.set_fact:

@@ -1,6 +1,6 @@
 ---
-# Same bounded probe verify uses — repair should refuse quickly against a
-# cluster that is down, not hang on the Kubernetes client's own timeout.
+# Same bounded `oc` probe verify uses — refuse quickly against a down
+# cluster. Must not use wait_for (bypasses https_proxy).
 repair_api_reachability_timeout: 15
 
 # A cold RHCOS boot takes several minutes before the kubelet asks for its first

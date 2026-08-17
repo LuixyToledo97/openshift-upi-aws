@@ -85,7 +85,9 @@
             mode: "0600"
           loop:
             - { option: aws_access_key_id, value: "{{ bootstrap_new_key.access_key.access_key_id }}" }
-            - { option: aws_secret_access_key, value: "{{ bootstrap_new_key.access_key.secret_access_key }}" }
+            # secret_access_key is a top-level return, not nested under access_key —
+            # the module pops it out of that dict before returning.
+            - { option: aws_secret_access_key, value: "{{ bootstrap_new_key.secret_access_key }}" }
           no_log: true
           when:
             - bootstrap_new_key is defined and bootstrap_new_key.access_key is defined

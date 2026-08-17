@@ -45,42 +45,61 @@
     finalize_api_cert_present: "{{ finalize_api_cert_configured and (finalize_api_cert_stat.results | map(attribute='stat.exists') | list is all) }}"
     finalize_apps_cert_present: "{{ finalize_apps_cert_configured and (finalize_apps_cert_stat.results | map(attribute='stat.exists') | list is all) }}"
 
+# Apply via `oc`, not kubernetes.core.k8s — same urllib3 proxy-auth reason as
+# CSR listing in approve_csr_round.yml. Manifests land under install-dir
+# (already ephemeral + secret-bearing) and are removed after apply.
 - name: "Custom API cert: configure it on the cluster"
   when: finalize_api_cert_present
   block:
-    - name: Create/update the API cert Secret in openshift-config
-      kubernetes.core.k8s:
-        kubeconfig: "{{ ocplab_kubeconfig }}"
-        state: present
-        definition:
+    # '+ "\n"' is not decoration — lookup('file', ...) strips the
+    # file's trailing newline. Found the hard way: OpenShift's own
+    # authentication-operator concatenates a router-cert Secret's
+    # tls.crt + tls.key byte-for-byte with no separator of its own
+    # to build v4-0-config-system-router-certs, so a missing
+    # newline here glues "-----END CERTIFICATE----------BEGIN
+    # PRIVATE KEY-----" into one unparseable line — the oauth-openshift
+    # pods crash-looped on "failed to find any PEM data" from
+    # exactly this, on the real cluster, before this fix existed.
+    - name: Write the API cert Secret manifest
+      ansible.builtin.copy:
+        dest: "{{ ocplab_install_dir }}/.ocplab-finalize-api-tls.yaml"
+        mode: "0600"
+        content: "{{ finalize_api_secret_def | to_nice_yaml }}"
+      no_log: true
+      vars:
+        finalize_api_secret_def:
           apiVersion: v1
           kind: Secret
           type: kubernetes.io/tls
           metadata:
             name: "{{ ocplab_cluster_name }}-api-tls"
             namespace: openshift-config
-          # '+ "\n"' is not decoration — lookup('file', ...) strips the
-          # file's trailing newline. Found the hard way: OpenShift's own
-          # authentication-operator concatenates a router-cert Secret's
-          # tls.crt + tls.key byte-for-byte with no separator of its own
-          # to build v4-0-config-system-router-certs, so a missing
-          # newline here glues "-----END CERTIFICATE----------BEGIN
-          # PRIVATE KEY-----" into one unparseable line — the oauth-openshift
-          # pods crash-looped on "failed to find any PEM data" from
-          # exactly this, on the real cluster, before this fix existed.
           stringData:
             tls.crt: "{{ lookup('file', ocplab_api_cert_file | expanduser) }}\n"
             tls.key: "{{ lookup('file', ocplab_api_key_file | expanduser) }}\n"
 
+    - name: Create/update the API cert Secret in openshift-config
+      ansible.builtin.command:
+        cmd: "{{ ocplab_oc_bin }} apply -f {{ ocplab_install_dir }}/.ocplab-finalize-api-tls.yaml"
+      environment:
+        KUBECONFIG: "{{ ocplab_kubeconfig }}"
+      register: finalize_api_secret_apply
+      changed_when: "'configured' in finalize_api_secret_apply.stdout or 'created' in finalize_api_secret_apply.stdout"
+
     - name: Point the APIServer at the custom cert for api.{{ ocplab_cluster_name }}.{{ ocplab_base_domain }}
-      kubernetes.core.k8s:
-        kubeconfig: "{{ ocplab_kubeconfig }}"
-        state: present
-        definition:
-          apiVersion: config.openshift.io/v1
-          kind: APIServer
-          metadata:
-            name: cluster
+      ansible.builtin.command:
+        argv:
+          - "{{ ocplab_oc_bin }}"
+          - patch
+          - apiserver
+          - cluster
+          - --type=merge
+          - -p
+          - "{{ finalize_apiserver_patch | to_json }}"
+      environment:
+        KUBECONFIG: "{{ ocplab_kubeconfig }}"
+      vars:
+        finalize_apiserver_patch:
           spec:
             servingCerts:
               namedCertificates:
@@ -88,6 +107,13 @@
                     - "api.{{ ocplab_cluster_name }}.{{ ocplab_base_domain }}"
                   servingCertificate:
                     name: "{{ ocplab_cluster_name }}-api-tls"
+      register: finalize_apiserver_patch_result
+      changed_when: "'patched' in finalize_apiserver_patch_result.stdout"
+
+    - name: Remove temporary API cert Secret manifest
+      ansible.builtin.file:
+        path: "{{ ocplab_install_dir }}/.ocplab-finalize-api-tls.yaml"
+        state: absent
 
 # A self-signed API cert breaks 'oc'/kubectl through install-dir's own
 # kubeconfig — found for real: kubeconfig's certificate-authority-data is
@@ -149,35 +175,59 @@
 - name: "Custom apps cert: configure it on the cluster"
   when: finalize_apps_cert_present
   block:
-    - name: Create/update the apps cert Secret in openshift-ingress
-      kubernetes.core.k8s:
-        kubeconfig: "{{ ocplab_kubeconfig }}"
-        state: present
-        definition:
+    # See the API cert Secret above for why '+ "\n"' matters here.
+    - name: Write the apps cert Secret manifest
+      ansible.builtin.copy:
+        dest: "{{ ocplab_install_dir }}/.ocplab-finalize-apps-tls.yaml"
+        mode: "0600"
+        content: "{{ finalize_apps_secret_def | to_nice_yaml }}"
+      no_log: true
+      vars:
+        finalize_apps_secret_def:
           apiVersion: v1
           kind: Secret
           type: kubernetes.io/tls
           metadata:
             name: "{{ ocplab_cluster_name }}-apps-tls"
             namespace: openshift-ingress
-          # See the API cert Secret above for why '+ "\n"' matters here.
           stringData:
             tls.crt: "{{ lookup('file', ocplab_apps_cert_file | expanduser) }}\n"
             tls.key: "{{ lookup('file', ocplab_apps_key_file | expanduser) }}\n"
 
+    - name: Create/update the apps cert Secret in openshift-ingress
+      ansible.builtin.command:
+        cmd: "{{ ocplab_oc_bin }} apply -f {{ ocplab_install_dir }}/.ocplab-finalize-apps-tls.yaml"
+      environment:
+        KUBECONFIG: "{{ ocplab_kubeconfig }}"
+      register: finalize_apps_secret_apply
+      changed_when: "'configured' in finalize_apps_secret_apply.stdout or 'created' in finalize_apps_secret_apply.stdout"
+
     - name: Point the default IngressController at the custom *.apps cert
-      kubernetes.core.k8s:
-        kubeconfig: "{{ ocplab_kubeconfig }}"
-        state: present
-        definition:
-          apiVersion: operator.openshift.io/v1
-          kind: IngressController
-          metadata:
-            name: default
-            namespace: openshift-ingress-operator
+      ansible.builtin.command:
+        argv:
+          - "{{ ocplab_oc_bin }}"
+          - patch
+          - ingresscontroller
+          - default
+          - -n
+          - openshift-ingress-operator
+          - --type=merge
+          - -p
+          - "{{ finalize_ingress_patch | to_json }}"
+      environment:
+        KUBECONFIG: "{{ ocplab_kubeconfig }}"
+      vars:
+        finalize_ingress_patch:
           spec:
             defaultCertificate:
               name: "{{ ocplab_cluster_name }}-apps-tls"
+      register: finalize_ingress_patch_result
+      changed_when: "'patched' in finalize_ingress_patch_result.stdout"
+
+    - name: Remove temporary apps cert Secret manifest
+      ansible.builtin.file:
+        path: "{{ ocplab_install_dir }}/.ocplab-finalize-apps-tls.yaml"
+        state: absent
 
 - name: "Custom apps cert: not declared or not found, skipping"
   ansible.builtin.debug:
@@ -213,11 +263,13 @@
             + (lookup('file', ocplab_apps_cert_file | expanduser) + "\n" if finalize_apps_cert_present else '')
           }}
 
-    - name: Create/update the cluster-wide trusted CA bundle ConfigMap
-      kubernetes.core.k8s:
-        kubeconfig: "{{ ocplab_kubeconfig }}"
-        state: present
-        definition:
+    - name: Write the cluster-wide trusted CA bundle ConfigMap manifest
+      ansible.builtin.copy:
+        dest: "{{ ocplab_install_dir }}/.ocplab-finalize-ca-bundle.yaml"
+        mode: "0600"
+        content: "{{ finalize_ca_cm_def | to_nice_yaml }}"
+      vars:
+        finalize_ca_cm_def:
           apiVersion: v1
           kind: ConfigMap
           metadata:
@@ -226,18 +278,38 @@
           data:
             ca-bundle.crt: "{{ finalize_ca_bundle }}"
 
+    - name: Create/update the cluster-wide trusted CA bundle ConfigMap
+      ansible.builtin.command:
+        cmd: "{{ ocplab_oc_bin }} apply -f {{ ocplab_install_dir }}/.ocplab-finalize-ca-bundle.yaml"
+      environment:
+        KUBECONFIG: "{{ ocplab_kubeconfig }}"
+      register: finalize_ca_cm_apply
+      changed_when: "'configured' in finalize_ca_cm_apply.stdout or 'created' in finalize_ca_cm_apply.stdout"
+
     - name: Point the cluster-wide Proxy trust bundle at it
-      kubernetes.core.k8s:
-        kubeconfig: "{{ ocplab_kubeconfig }}"
-        state: present
-        definition:
-          apiVersion: config.openshift.io/v1
-          kind: Proxy
-          metadata:
-            name: cluster
+      ansible.builtin.command:
+        argv:
+          - "{{ ocplab_oc_bin }}"
+          - patch
+          - proxy
+          - cluster
+          - --type=merge
+          - -p
+          - "{{ finalize_proxy_patch | to_json }}"
+      environment:
+        KUBECONFIG: "{{ ocplab_kubeconfig }}"
+      vars:
+        finalize_proxy_patch:
           spec:
             trustedCA:
               name: "{{ ocplab_cluster_name }}-custom-ca-bundle"
+      register: finalize_proxy_patch_result
+      changed_when: "'patched' in finalize_proxy_patch_result.stdout"
+
+    - name: Remove temporary CA ConfigMap manifest
+      ansible.builtin.file:
+        path: "{{ ocplab_install_dir }}/.ocplab-finalize-ca-bundle.yaml"
+        state: absent
 
     - name: Show the result
       ansible.builtin.debug:

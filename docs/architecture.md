@@ -129,7 +129,7 @@ over with `execvp`, which a browser has nowhere to put. See
 │   ├── ansible.cfg
 │   ├── callback_plugins/
 │   │   └── ocplab_output.py       # readable CLI output + writes the execution log
-│   ├── requirements.yml           # collections: amazon.aws, community.general, kubernetes.core
+│   ├── requirements.yml           # collections: amazon.aws, community.general
 │   ├── inventory/
 │   │   ├── localhost.yml          # everything runs locally, no remote nodes
 │   │   └── group_vars/all/

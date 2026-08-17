@@ -31,16 +31,19 @@
       repair. 'ocplab repair' fixes a missing node on a running cluster; to
       build one, use 'ocplab deploy'.
 
-# Same bounded TCP probe verify uses: the Kubernetes client has no connection
-# timeout worth relying on, and repair should refuse quickly rather than hang.
-- name: Check whether the API server is reachable (fast, bounded)
-  ansible.builtin.wait_for:
-    host: "api.{{ ocplab_cluster_name }}.{{ ocplab_base_domain }}"
-    port: 6443
-    timeout: "{{ repair_api_reachability_timeout }}"
-    state: started
+# Same bounded `oc` probe verify uses — not wait_for. Plain TCP to :6443
+# bypasses https_proxy and false-fails behind an authenticated corporate
+# proxy even when the cluster is healthy.
+- name: Check whether the API is reachable (fast, bounded, via oc)
+  ansible.builtin.command:
+    cmd: >-
+      timeout {{ repair_api_reachability_timeout }}
+      {{ ocplab_oc_bin }} get --raw=/readyz
+  environment:
+    KUBECONFIG: "{{ ocplab_kubeconfig }}"
   register: repair_api_reachable
   ignore_errors: true
+  changed_when: false
 
 - name: Fail fast if the API isn't reachable
   ansible.builtin.assert:
@@ -50,6 +53,7 @@
       not reachable. repair fixes a missing worker on an otherwise healthy
       cluster — it can't help a cluster that is down. Check 'ocplab verify' and
       'ocplab power status' first.
+      ({{ repair_api_reachable.stderr | default(repair_api_reachable.msg | default('')) | trim }})
 
 - name: Check how old install-dir is
   ansible.builtin.stat:
